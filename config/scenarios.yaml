@@ -1,0 +1,90 @@
+# Scenario overlays. Unlisted fields come from default.yaml.
+# SMOKE is for tests and the CLI check. S1-S3 are the experiment matrix.
+
+smoke:
+  scenario_id: SMOKE
+  simulation_duration_sec: 10
+  description: Short run with two edges for tests and the CLI smoke check.
+  fixed_backlog_rate_bytes_per_sec: 15000
+  packet_size:
+    mean_bytes: 4000
+    cv: 0.15
+    min_bytes: 2000
+    max_bytes: 8000
+  central:
+    processing_rate_bytes_per_sec: 60000
+    target_queue_bytes: 20000
+    high_queue_bytes: 100000
+    snapshot_interval_sec: 0.5
+  quota:
+    period_sec: 1.0
+    backlog_budget_fraction: 0.4
+    max_backlog_budget_bytes: null
+  edges:
+    - server_id: edge-1
+      generation_rate_bytes_per_sec: 20000
+      link_rate_bytes_per_sec: 80000
+      outages:
+        - {disconnect_at: 2, reconnect_at: 5}
+    - server_id: edge-2
+      generation_rate_bytes_per_sec: 20000
+      link_rate_bytes_per_sec: 80000
+      outages:
+        - {disconnect_at: 2, reconnect_at: 5}
+
+S1:
+  scenario_id: S1
+  simulation_duration_sec: 50
+  description: All four edges disconnect and reconnect at the same instants.
+
+S2:
+  scenario_id: S2
+  simulation_duration_sec: 55
+  description: Same outage length on every edge, with staggered disconnect and reconnect times.
+  edges:
+    - server_id: edge-1
+      generation_rate_bytes_per_sec: 25000
+      link_rate_bytes_per_sec: 100000
+      outages:
+        - {disconnect_at: 5, reconnect_at: 20}
+    - server_id: edge-2
+      generation_rate_bytes_per_sec: 25000
+      link_rate_bytes_per_sec: 100000
+      outages:
+        - {disconnect_at: 10, reconnect_at: 25}
+    - server_id: edge-3
+      generation_rate_bytes_per_sec: 25000
+      link_rate_bytes_per_sec: 100000
+      outages:
+        - {disconnect_at: 15, reconnect_at: 30}
+    - server_id: edge-4
+      generation_rate_bytes_per_sec: 25000
+      link_rate_bytes_per_sec: 100000
+      outages:
+        - {disconnect_at: 20, reconnect_at: 35}
+
+S3:
+  scenario_id: S3
+  simulation_duration_sec: 55
+  description: Two edges generate much faster during the shared outage, so backlog is skewed.
+  edges:
+    - server_id: edge-1
+      generation_rate_bytes_per_sec: 15000
+      link_rate_bytes_per_sec: 120000
+      outages:
+        - {disconnect_at: 8, reconnect_at: 30}
+    - server_id: edge-2
+      generation_rate_bytes_per_sec: 15000
+      link_rate_bytes_per_sec: 120000
+      outages:
+        - {disconnect_at: 8, reconnect_at: 30}
+    - server_id: edge-3
+      generation_rate_bytes_per_sec: 70000
+      link_rate_bytes_per_sec: 120000
+      outages:
+        - {disconnect_at: 8, reconnect_at: 30}
+    - server_id: edge-4
+      generation_rate_bytes_per_sec: 90000
+      link_rate_bytes_per_sec: 120000
+      outages:
+        - {disconnect_at: 8, reconnect_at: 30}

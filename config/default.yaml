@@ -1,0 +1,39 @@
+scenario_id: S1
+simulation_duration_sec: 50
+description: Shared defaults. Each scenario file overrides the fields it needs.
+fixed_backlog_rate_bytes_per_sec: 30000
+packet_size:
+  mean_bytes: 5000
+  cv: 0.2
+  min_bytes: 2000
+  max_bytes: 12000
+central:
+  processing_rate_bytes_per_sec: 150000
+  target_queue_bytes: 80000
+  high_queue_bytes: 400000
+  snapshot_interval_sec: 1.0
+quota:
+  period_sec: 2.0
+  backlog_budget_fraction: 0.35
+  max_backlog_budget_bytes: null
+edges:
+  - server_id: edge-1
+    generation_rate_bytes_per_sec: 25000
+    link_rate_bytes_per_sec: 100000
+    outages:
+      - {disconnect_at: 8, reconnect_at: 28}
+  - server_id: edge-2
+    generation_rate_bytes_per_sec: 25000
+    link_rate_bytes_per_sec: 100000
+    outages:
+      - {disconnect_at: 8, reconnect_at: 28}
+  - server_id: edge-3
+    generation_rate_bytes_per_sec: 25000
+    link_rate_bytes_per_sec: 100000
+    outages:
+      - {disconnect_at: 8, reconnect_at: 28}
+  - server_id: edge-4
+    generation_rate_bytes_per_sec: 25000
+    link_rate_bytes_per_sec: 100000
+    outages:
+      - {disconnect_at: 8, reconnect_at: 28}
