@@ -36,18 +36,32 @@ def _with_preset_backlog(edge: ServerConfig, specs: list[PacketSpec], packet_siz
         raise ValueError(f"{edge.server_id} has preset backlog but no outage")
     created_at = edge.outages[0].disconnect_at
     mean = max(1, int(round(packet_size.mean_bytes)))
-    extra: list[PacketSpec] = []
+    min_b = max(1, int(packet_size.min_bytes))
+    max_b = max(min_b, int(packet_size.max_bytes))
+    sizes: list[int] = []
     remaining = target
     while remaining > 0:
-        extra.append(
-            PacketSpec(
-                server_id=edge.server_id,
-                sequence_number=0,
-                created_at=created_at,
-                size_bytes=min(mean, remaining),
-            )
+        if remaining < min_b and sizes:
+            if sizes[-1] + remaining <= max_b:
+                sizes[-1] += remaining
+            else:
+                total = sizes[-1] + remaining
+                first_half = total // 2
+                sizes[-1] = first_half
+                sizes.append(total - first_half)
+            break
+        chunk = min(mean, remaining)
+        sizes.append(chunk)
+        remaining -= chunk
+    extra = [
+        PacketSpec(
+            server_id=edge.server_id,
+            sequence_number=0,
+            created_at=created_at,
+            size_bytes=size,
         )
-        remaining -= extra[-1].size_bytes
+        for size in sizes
+    ]
     merged = sorted([*specs, *extra], key=lambda item: (item.created_at, item.sequence_number))
     return [
         PacketSpec(

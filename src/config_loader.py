@@ -9,6 +9,7 @@ import yaml
 
 from src.models import (
     CentralConfig,
+    ConfigError,
     ConnectionWindow,
     PacketSizeConfig,
     QuotaConfig,
@@ -54,14 +55,46 @@ def load_scenario(name: str, config_dir: Path | None = None) -> SimulationConfig
     return config_from_dict(deep_merge(defaults, scenarios[name]))
 
 
+def _require_keys(mapping: object, keys: tuple[str, ...], context: str) -> dict:
+    if not isinstance(mapping, dict):
+        raise ConfigError(f"{context} must be a mapping")
+    missing = [key for key in keys if key not in mapping]
+    if missing:
+        raise ConfigError(f"missing required key(s) in {context}: {', '.join(missing)}")
+    return mapping
+
+
 def config_from_dict(data: dict) -> SimulationConfig:
-    edges = tuple(_server_from_dict(item) for item in data["edges"])
-    central = data["central"]
-    quota = data["quota"]
-    packet_size = data["packet_size"]
+    root = _require_keys(
+        data,
+        (
+            "scenario_id",
+            "simulation_duration_sec",
+            "edges",
+            "central",
+            "quota",
+            "packet_size",
+            "fixed_backlog_rate_bytes_per_sec",
+        ),
+        "config",
+    )
+    if not isinstance(root["edges"], list):
+        raise ConfigError("edges must be a list")
+    edges = tuple(_server_from_dict(item, idx) for idx, item in enumerate(root["edges"]))
+    central = _require_keys(
+        root["central"],
+        ("processing_rate_bytes_per_sec", "target_queue_bytes", "high_queue_bytes", "snapshot_interval_sec"),
+        "central",
+    )
+    quota = _require_keys(root["quota"], ("period_sec", "backlog_budget_fraction"), "quota")
+    packet_size = _require_keys(
+        root["packet_size"],
+        ("mean_bytes", "cv", "min_bytes", "max_bytes"),
+        "packet_size",
+    )
     return SimulationConfig(
-        scenario_id=str(data["scenario_id"]),
-        simulation_duration_sec=float(data["simulation_duration_sec"]),
+        scenario_id=str(root["scenario_id"]),
+        simulation_duration_sec=float(root["simulation_duration_sec"]),
         edges=edges,
         central=CentralConfig(
             processing_rate_bytes_per_sec=float(central["processing_rate_bytes_per_sec"]),
@@ -84,19 +117,37 @@ def config_from_dict(data: dict) -> SimulationConfig:
             min_bytes=int(packet_size["min_bytes"]),
             max_bytes=int(packet_size["max_bytes"]),
         ),
-        fixed_backlog_rate_bytes_per_sec=float(data["fixed_backlog_rate_bytes_per_sec"]),
-        description=str(data.get("description", "")),
+        fixed_backlog_rate_bytes_per_sec=float(root["fixed_backlog_rate_bytes_per_sec"]),
+        description=str(root.get("description", "")),
     )
 
 
-def _server_from_dict(data: dict) -> ServerConfig:
+def _server_from_dict(data: object, index: int = 0) -> ServerConfig:
+    edge = _require_keys(
+        data,
+        ("server_id", "generation_rate_bytes_per_sec", "link_rate_bytes_per_sec"),
+        f"edges[{index}]",
+    )
+    outages_raw = edge.get("outages", [])
+    if not isinstance(outages_raw, list):
+        raise ConfigError(f"edges[{index}].outages must be a list")
     windows = tuple(
-        ConnectionWindow(float(item["disconnect_at"]), float(item["reconnect_at"]))
-        for item in data.get("outages", [])
+        ConnectionWindow(
+            float(
+                _require_keys(
+                    item,
+                    ("disconnect_at", "reconnect_at"),
+                    f"edges[{index}].outages[{w_idx}]",
+                )["disconnect_at"]
+            ),
+            float(item["reconnect_at"]),
+        )
+        for w_idx, item in enumerate(outages_raw)
     )
     return ServerConfig(
-        server_id=str(data["server_id"]),
-        generation_rate_bytes_per_sec=float(data["generation_rate_bytes_per_sec"]),
-        link_rate_bytes_per_sec=float(data["link_rate_bytes_per_sec"]),
+        server_id=str(edge["server_id"]),
+        generation_rate_bytes_per_sec=float(edge["generation_rate_bytes_per_sec"]),
+        link_rate_bytes_per_sec=float(edge["link_rate_bytes_per_sec"]),
         outages=windows,
+        preset_backlog_bytes=int(edge.get("preset_backlog_bytes", 0)),
     )

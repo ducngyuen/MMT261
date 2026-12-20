@@ -1,17 +1,48 @@
 ﻿# Dependencies & Environments
-node_modules/
 .venv/
 venv/
-__pycache__/
 .env
 .env.local
 
-# Build & IDE
+# Python bytecode & packaging
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.eggs/
 dist/
 build/
+
+# Testing, coverage & linters
+.pytest_cache/
+.pytest_tmp/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+.tox/
+
+# Notebooks
+.ipynb_checkpoints/
+
+# Streamlit local secrets
+.streamlit/secrets.toml
+
+# IDE, editors & OS
 .vscode/
 .idea/
 .DS_Store
+Thumbs.db
+Desktop.ini
+*.log
+*.swp
+*.swo
+*~
+
+# Generated simulation outputs (reproducible from seeds)
+# Uncomment `outputs/` to ignore summary metrics and figures too.
+outputs/raw/
+outputs/last_run/
 
 # Project specific
 refs/

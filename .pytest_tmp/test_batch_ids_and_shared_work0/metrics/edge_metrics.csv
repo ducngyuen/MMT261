@@ -1,9 +1,0 @@
-scenario_id,policy_id,policy_name,seed,server_id,generated_bytes,backlog_generated_bytes,backlog_generated_packets,remaining_backlog_bytes,unprocessed_backlog_bytes,reconnect_at,backlog_clearance_sec,backlog_cleared,link_rate_bytes_per_sec,sent_bytes,experiment_id,valid
-SMOKE,P1,burst,1001,edge-1,216700,64373,15,0,0,5.0,2.1457624999999982,True,80000.0,216700,SMOKE_P1_SEED1001,True
-SMOKE,P1,burst,1001,edge-2,203938,64501,17,0,0,5.0,2.201412499999998,True,80000.0,203938,SMOKE_P1_SEED1001,True
-SMOKE,P5,fresh,1001,edge-1,216700,64373,15,0,0,5.0,2.9057625,True,80000.0,216700,SMOKE_P5_SEED1001,True
-SMOKE,P5,fresh,1001,edge-2,203938,64501,17,0,0,5.0,2.4251958333333326,True,80000.0,203938,SMOKE_P5_SEED1001,True
-SMOKE,P1,burst,1002,edge-1,197465,68974,17,0,0,5.0,2.2920791666666673,True,80000.0,197465,SMOKE_P1_SEED1002,True
-SMOKE,P1,burst,1002,edge-2,215395,66159,17,0,0,5.0,2.231345833333334,True,80000.0,215395,SMOKE_P1_SEED1002,True
-SMOKE,P5,fresh,1002,edge-1,197465,68974,17,0,0,5.0,3.002362500000002,True,80000.0,197465,SMOKE_P5_SEED1002,True
-SMOKE,P5,fresh,1002,edge-2,215395,66159,17,0,0,5.0,3.065445833333335,True,80000.0,215395,SMOKE_P5_SEED1002,True

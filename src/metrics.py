@@ -9,6 +9,57 @@ from collections import defaultdict
 def _finite(value) -> bool:
     return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
 
+
+def _is_numeric_cell(value) -> bool:
+    return value is None or (isinstance(value, (int, float)) and not isinstance(value, bool))
+
+
+_T_CRIT_95_TABLE: dict[int, float] = {
+    1: 12.706204736432095,
+    2: 4.302652729911275,
+    3: 3.182446305284263,
+    4: 2.7764451051977987,
+    5: 2.5705818366147395,
+    6: 2.4469118487916806,
+    7: 2.3646242510102993,
+    8: 2.3060041350333704,
+    9: 2.2621571627409915,
+    10: 2.2281388519649385,
+    11: 2.200985160082949,
+    12: 2.1788128296634177,
+    13: 2.1603686564610127,
+    14: 2.1447866879169273,
+    15: 2.131449545559323,
+    16: 2.1199052992210112,
+    17: 2.1098155778331806,
+    18: 2.10092204024096,
+    19: 2.093024054408263,
+    20: 2.0859634472658364,
+    21: 2.079613844727662,
+    22: 2.0738730679040147,
+    23: 2.0686576104190406,
+    24: 2.0638985616280205,
+    25: 2.059538552753294,
+    26: 2.055529438642871,
+    27: 2.0518305164802833,
+    28: 2.048407141795244,
+    29: 2.045229642132703,
+    30: 2.0422724563012373,
+}
+
+
+def _t_crit_95(df: int) -> float:
+    """Two-tailed 95% Student-t critical value without external dependencies."""
+    if df in _T_CRIT_95_TABLE:
+        return _T_CRIT_95_TABLE[df]
+    z = 1.959963984540054
+    z2 = z * z
+    g1 = z * (z2 + 1.0) / 4.0
+    g2 = z * (5.0 * z2 * z2 + 16.0 * z2 + 3.0) / 96.0
+    g3 = z * (3.0 * z2 * z2 * z2 + 19.0 * z2 * z2 + 17.0 * z2 - 15.0) / 384.0
+    return z + g1 / df + g2 / (df * df) + g3 / (df * df * df)
+
+
 from src.models import DataPacket, SimulationConfig
 from src.sim_engine import SimulationResult
 
@@ -72,25 +123,52 @@ def _delta(end: float | None, start: float | None) -> float | None:
     return end - start
 
 
+def _time_above_target_exact(result: SimulationResult) -> float:
+    """Integrate time spent strictly above target_queue_bytes from queue events."""
+    target = result.config.central.target_queue_bytes
+    horizon = result.duration_sec
+    queue_events = [
+        (float(row["time"]), int(row["size_bytes"]), row["event_type"])
+        for row in result.events
+        if row["event_type"] in ("RECEIVED", "PROCESS_START")
+    ]
+    if not queue_events:
+        return 0.0
+    queue_events.sort(key=lambda item: (item[0], 0 if item[2] == "RECEIVED" else 1))
+    queue_bytes = 0
+    last_t = 0.0
+    above = 0.0
+    for event_t, size_bytes, event_type in queue_events:
+        clamped_t = min(max(event_t, 0.0), horizon)
+        if clamped_t > last_t:
+            if queue_bytes > target:
+                above += clamped_t - last_t
+            last_t = clamped_t
+        if event_t > horizon + 1e-12:
+            break
+        if event_type == "RECEIVED":
+            queue_bytes += size_bytes
+        else:
+            queue_bytes -= size_bytes
+    if horizon > last_t and queue_bytes > target:
+        above += horizon - last_t
+    return above
+
+
 def _time_weighted_queue(result: SimulationResult) -> tuple[float | None, float]:
     snaps = sorted(result.central_snapshots, key=lambda row: row["time"])
-    if not snaps:
-        return None, 0.0
-    target = result.config.central.target_queue_bytes
-    weighted = 0.0
-    covered = 0.0
-    above = 0.0
-    for current, nxt in zip(snaps, snaps[1:]):
-        dt = nxt["time"] - current["time"]
-        if dt < 0:
-            continue
-        weighted += current["queue_bytes"] * dt
-        covered += dt
-        if current["queue_bytes"] > target:
-            above += dt
-    if covered == 0:
-        return float(snaps[-1]["queue_bytes"]), above
-    return weighted / covered, above
+    mean_q: float | None = None
+    if snaps:
+        weighted = 0.0
+        covered = 0.0
+        for current, nxt in zip(snaps, snaps[1:]):
+            dt = nxt["time"] - current["time"]
+            if dt < 0:
+                continue
+            weighted += current["queue_bytes"] * dt
+            covered += dt
+        mean_q = float(snaps[-1]["queue_bytes"]) if covered == 0 else (weighted / covered)
+    return mean_q, _time_above_target_exact(result)
 
 
 def edge_metric_rows(result: SimulationResult) -> list[dict]:
@@ -143,9 +221,13 @@ def _reference_reconnect(outages, processed_backlog: list[DataPacket]) -> float 
     return outages[0].reconnect_at
 
 
-def run_metrics(result: SimulationResult) -> dict:
-    rows = packet_metric_rows(result)
-    edge_rows = edge_metric_rows(result)
+def run_metrics(
+    result: SimulationResult,
+    packet_rows: list[dict] | None = None,
+    edge_rows: list[dict] | None = None,
+) -> dict:
+    rows = packet_metric_rows(result) if packet_rows is None else packet_rows
+    edge_rows = edge_metric_rows(result) if edge_rows is None else edge_rows
     new_completed = [row for row in rows if (not row["is_backlog"]) and row["completed"]]
     new_latency = [row["e2e_latency_sec"] for row in new_completed]
     new_central_wait = [
@@ -155,6 +237,8 @@ def run_metrics(result: SimulationResult) -> dict:
     ]
     mean_queue, time_above = _time_weighted_queue(result)
     queue_samples = [row["queue_bytes"] for row in result.central_snapshots]
+    max_sampled_queue = max(queue_samples) if queue_samples else 0
+    max_observed_queue = result.final_state.get("max_queue_bytes_observed")
     received_bytes = sum(packet.size_bytes for packet in result.packets if packet.received_at is not None)
     processed_bytes = sum(packet.size_bytes for packet in result.packets if packet.processed_at is not None)
     received_packets = sum(1 for packet in result.packets if packet.received_at is not None)
@@ -188,7 +272,10 @@ def run_metrics(result: SimulationResult) -> dict:
         "bytes_generated": sum(packet.size_bytes for packet in result.packets),
         "bytes_received": received_bytes,
         "bytes_processed": processed_bytes,
-        "max_central_queue_bytes": max(queue_samples) if queue_samples else 0,
+        "max_central_queue_bytes": max_sampled_queue,
+        "max_central_queue_observed_bytes": (
+            max_sampled_queue if max_observed_queue is None else max_observed_queue
+        ),
         "mean_central_queue_bytes": mean_queue,
         "time_above_target_sec": time_above,
         "new_latency_mean_sec": _mean(new_latency),
@@ -206,15 +293,20 @@ def run_metrics(result: SimulationResult) -> dict:
 
 
 def summarize_runs(rows: list[dict], group_keys: tuple[str, ...] = ("scenario_id", "policy_id")) -> list[dict]:
-    """Mean, median, sample std, and 95% CI for numeric run metrics."""
+    """Mean, median, sample std, and 95% Student-t CI for numeric run metrics."""
 
     skip = set(group_keys) | {"policy_name", "seed", "experiment_id", "valid", "error"}
-    numeric_keys = []
+    numeric_keys: list[str] = []
     if rows:
-        for key, value in rows[0].items():
-            if key in skip:
-                continue
-            if value is None or _finite(value):
+        candidate_keys: list[str] = []
+        seen: set[str] = set()
+        for row in rows:
+            for key in row:
+                if key not in skip and key not in seen:
+                    seen.add(key)
+                    candidate_keys.append(key)
+        for key in candidate_keys:
+            if all(_is_numeric_cell(row.get(key)) for row in rows):
                 numeric_keys.append(key)
     groups: dict[tuple, list[dict]] = defaultdict(list)
     for row in rows:
@@ -230,7 +322,7 @@ def summarize_runs(rows: list[dict], group_keys: tuple[str, ...] = ("scenario_id
             if len(values) >= 2 and mean is not None:
                 variance = sum((value - mean) ** 2 for value in values) / (len(values) - 1)
                 std = math.sqrt(variance)
-                half = 1.96 * std / math.sqrt(len(values))
+                half = _t_crit_95(len(values) - 1) * std / math.sqrt(len(values))
                 low = mean - half
                 high = mean + half
             elif len(values) == 1:

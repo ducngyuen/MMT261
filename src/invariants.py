@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from bisect import bisect_right
 from collections import Counter
 
 from src.metrics import conservation_bytes
@@ -44,11 +45,9 @@ def _packet_rules(result: SimulationResult) -> list[str]:
         if packet.sent_at is not None and packet.sent_at + 1e-9 < packet.created_at:
             errors.append(f"{packet.packet_id} sent before it was created")
         if packet.transmission_started_at is not None and packet.sent_at is None:
-            expected = packet.size_bytes / _link_rate(result, packet.server_id)
             # Still in flight at the horizon, or the process was stopped at `until`.
             if packet.transmission_started_at > result.duration_sec + 1e-9:
                 errors.append(f"{packet.packet_id} started transmission after the horizon")
-            _ = expected
         if packet.sent_at is not None and packet.transmission_started_at is not None:
             actual = packet.sent_at - packet.transmission_started_at
             expected = packet.size_bytes / _link_rate(result, packet.server_id)
@@ -104,39 +103,57 @@ def _quota_rules(result: SimulationResult, tolerance: float) -> list[str]:
     if not result.quota_history:
         return []
     errors = []
-    grants: dict[tuple, float] = {}
+    # Track both per-window grants [t_k, t_{k+1}) and per-cycle budget ceilings B_cycle.
+    window_grants: dict[tuple[float, str], float] = {}
+    cycle_by_time: dict[float, int] = {}
+    cycle_budget: dict[int, float] = {}
     for row in result.quota_history:
         if row["quota_bytes"] < -tolerance:
             errors.append(f"negative quota for {row['server_id']} at {row['time']}")
-        grants[(row["cycle_id"], row["server_id"])] = row["quota_bytes"]
-    started: dict[tuple, int] = {}
-    cycle_times = sorted({row["time"] for row in result.quota_history})
+        if row["allowable_budget"] < -tolerance:
+            errors.append(f"negative cycle budget at {row['time']}")
+        t = float(row["time"])
+        cid = int(row["cycle_id"])
+        server_id = row["server_id"]
+        window_grants[(t, server_id)] = float(row["quota_bytes"])
+        if t not in cycle_by_time or cid > cycle_by_time[t]:
+            cycle_by_time[t] = cid
+        if cid in cycle_budget:
+            if abs(cycle_budget[cid] - float(row["allowable_budget"])) > tolerance:
+                errors.append(
+                    f"cycle {cid} changed allowable_budget mid-cycle: "
+                    f"{cycle_budget[cid]} vs {row['allowable_budget']}"
+                )
+        else:
+            cycle_budget[cid] = float(row["allowable_budget"])
+    window_times = sorted(cycle_by_time)
+    window_cycle_ids = [cycle_by_time[t] for t in window_times]
+    window_started: dict[tuple[float, str], int] = {}
+    cycle_started: dict[int, int] = {}
     for packet in result.packets:
         if not packet.is_backlog or packet.transmission_started_at is None:
             continue
-        cycle_id = _cycle_at(packet.transmission_started_at, result.quota_history)
-        if cycle_id is None:
+        idx = bisect_right(window_times, packet.transmission_started_at + 1e-9) - 1
+        if idx < 0:
             continue
-        key = (cycle_id, packet.server_id)
-        started[key] = started.get(key, 0) + packet.size_bytes
-    for key, used in started.items():
-        granted = grants.get(key)
+        t_win = window_times[idx]
+        cid = window_cycle_ids[idx]
+        w_key = (t_win, packet.server_id)
+        window_started[w_key] = window_started.get(w_key, 0) + packet.size_bytes
+        cycle_started[cid] = cycle_started.get(cid, 0) + packet.size_bytes
+    for w_key, used in window_started.items():
+        granted = window_grants.get(w_key)
         if granted is None:
-            errors.append(f"backlog sent in unknown quota cycle {key}")
+            errors.append(f"backlog sent in unknown quota window {w_key}")
         elif used > granted + tolerance:
-            errors.append(f"backlog bytes {used} exceed quota {granted} for {key}")
-    _ = cycle_times
+            errors.append(f"backlog bytes {used} exceed window quota {granted} for {w_key}")
+    for cid, used in cycle_started.items():
+        budget = cycle_budget.get(cid)
+        if budget is None:
+            errors.append(f"backlog sent in unknown quota cycle {cid}")
+        elif used > budget + tolerance:
+            errors.append(f"cycle {cid} total backlog bytes {used} exceed cycle budget {budget}")
     return errors
-
-
-def _cycle_at(instant: float, history: list[dict]) -> int | None:
-    latest = None
-    for row in history:
-        if row["time"] <= instant + 1e-9:
-            if latest is None or row["time"] >= latest[0]:
-                if latest is None or row["time"] > latest[0] or row["cycle_id"] >= latest[1]:
-                    latest = (row["time"], row["cycle_id"])
-    return None if latest is None else latest[1]
 
 
 def _snapshot_rules(result: SimulationResult) -> list[str]:

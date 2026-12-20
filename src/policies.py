@@ -49,6 +49,9 @@ class Policy(ABC):
     def set_quota(self, quota_bytes: float, cycle_id: int, now: float) -> None:
         return None
 
+    def update_quota(self, quota_bytes: float, now: float) -> None:
+        return None
+
     def reset(self) -> None:
         return None
 
@@ -149,6 +152,13 @@ class QuotaBacklogPolicy(Policy):
         self.cycle_id = cycle_id
         self.bytes_started_this_cycle = 0
 
+    def update_quota(self, quota_bytes: float, now: float) -> None:
+        """Replace remaining grant mid-cycle without clearing bytes already started."""
+        if quota_bytes < 0:
+            raise ValueError("quota cannot be negative")
+        self.quota_remaining = float(quota_bytes)
+        self.quota_granted = float(quota_bytes)
+
     def reset(self) -> None:
         self.quota_remaining = 0.0
         self.quota_granted = 0.0
@@ -222,7 +232,11 @@ class QuotaController:
         self.quota = quota
         self.mode = mode
         self.logger = logger
-        self.cycle_id = 0
+        self.cycle_id = -1
+        self.cycle_start = 0.0
+        self.cycle_end = 0.0
+        self.cycle_budget = 0.0
+        self._last_realloc_time: float | None = None
         env.process(self.run())
 
     def run(self):
@@ -230,9 +244,18 @@ class QuotaController:
             self.allocate()
             yield self.env.timeout(self.quota.period_sec)
 
+    @staticmethod
+    def _edge_connected(edge, now: float) -> bool:
+        return not edge.config.disconnected_at(now)
+
     def allocate(self) -> None:
+        now = self.env.now
         central_cfg = self.central.config
-        budget = allowable_backlog_budget(
+        self.cycle_id += 1
+        self.cycle_start = now
+        self.cycle_end = now + self.quota.period_sec
+        self._last_realloc_time = None
+        self.cycle_budget = allowable_backlog_budget(
             queue_bytes=self.central.queue_bytes,
             processing_rate=central_cfg.processing_rate_bytes_per_sec,
             period_sec=self.quota.period_sec,
@@ -242,17 +265,19 @@ class QuotaController:
             max_backlog_budget_bytes=self.quota.max_backlog_budget_bytes,
         )
         requests = []
+        conn_by_id: dict[str, bool] = {}
         for edge in self.edges:
+            conn = self._edge_connected(edge, now)
+            conn_by_id[edge.server_id] = conn
             requests.append(
                 AllocationRequest(
                     server_id=edge.server_id,
                     backlog_bytes=edge.backlog_bytes,
                     link_cap_bytes=edge.link_rate_bytes_per_sec * self.quota.period_sec,
-                    connected=edge.connected,
+                    connected=conn,
                 )
             )
-        granted = allocate_quota(requests, budget, self.mode)
-        now = self.env.now
+        granted = allocate_quota(requests, self.cycle_budget, self.mode)
         for edge in self.edges:
             amount = granted[edge.server_id]
             edge.policy.set_quota(amount, self.cycle_id, now)
@@ -262,10 +287,52 @@ class QuotaController:
                 cycle_id=self.cycle_id,
                 server_id=edge.server_id,
                 quota_bytes=amount,
-                allowable_budget=budget,
+                allowable_budget=self.cycle_budget,
                 central_queue_bytes=self.central.queue_bytes,
                 backlog_bytes=edge.backlog_bytes,
-                connected=edge.connected,
+                connected=conn_by_id[edge.server_id],
                 mode=self.mode,
             )
-        self.cycle_id += 1
+
+    def reallocate(self) -> None:
+        """Re-split unused budget from the current cycle when connectivity changes mid-cycle."""
+        if self.cycle_id < 0:
+            return
+        now = self.env.now
+        time_left = self.cycle_end - now
+        if time_left <= 1e-9 or abs(now - self.cycle_start) < 1e-9:
+            return
+        if self._last_realloc_time is not None and abs(now - self._last_realloc_time) < 1e-9:
+            return
+        self._last_realloc_time = now
+        used = sum(getattr(edge.policy, "bytes_started_this_cycle", 0) for edge in self.edges)
+        remaining = max(0.0, self.cycle_budget - used)
+        requests = []
+        conn_by_id: dict[str, bool] = {}
+        for edge in self.edges:
+            conn = self._edge_connected(edge, now)
+            conn_by_id[edge.server_id] = conn
+            requests.append(
+                AllocationRequest(
+                    server_id=edge.server_id,
+                    backlog_bytes=edge.backlog_bytes,
+                    link_cap_bytes=edge.link_rate_bytes_per_sec * time_left,
+                    connected=conn,
+                )
+            )
+        granted = allocate_quota(requests, remaining, self.mode)
+        for edge in self.edges:
+            amount = granted[edge.server_id]
+            edge.policy.update_quota(amount, now)
+            edge.wake()
+            self.logger.quota(
+                time=now,
+                cycle_id=self.cycle_id,
+                server_id=edge.server_id,
+                quota_bytes=amount,
+                allowable_budget=self.cycle_budget,
+                central_queue_bytes=self.central.queue_bytes,
+                backlog_bytes=edge.backlog_bytes,
+                connected=conn_by_id[edge.server_id],
+                mode=self.mode,
+            )

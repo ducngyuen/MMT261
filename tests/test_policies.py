@@ -115,3 +115,80 @@ def test_policy_names_do_not_change_link_rate_field():
         policy = make_policy(name, 1234)
         policy.reset()
         assert policy.choose(view(link_rate_bytes_per_sec=999))[0] == Decision.WAIT
+
+
+def test_off_grid_reconnect_receives_remaining_cycle_budget_immediately():
+    from src.config_loader import load_scenario
+    from src.invariants import check_invariants
+    from src.sim_engine import run_simulation
+
+    cfg = load_scenario("S2")
+    for pol in ("proportional", "equal"):
+        res = run_simulation(cfg, pol, 1001)
+        assert check_invariants(res) == []
+        first_tx = {}
+        for packet in res.packets:
+            if packet.is_backlog and packet.transmission_started_at is not None:
+                prev = first_tx.get(packet.server_id)
+                if prev is None or packet.transmission_started_at < prev:
+                    first_tx[packet.server_id] = packet.transmission_started_at
+        assert first_tx["edge-2"] < 26.0
+        assert first_tx["edge-4"] < 36.0
+
+
+def test_multiple_mid_cycle_reconnects_respect_cycle_budget():
+    from dashboard.prepare import apply_overrides
+    from src.invariants import check_invariants
+    from src.sim_engine import run_simulation
+
+    cfg = apply_overrides(
+        "S1",
+        generation_kbps=25,
+        link_kbps=100,
+        central_kbps=150,
+        outage_sec=10,
+        edge_count=4,
+        disconnects=[10.0, 10.0, 10.0, 10.0],
+        reconnects=[25.0, 25.2, 25.4, 25.6],
+    )
+    for pol in ("proportional", "equal"):
+        res = run_simulation(cfg, pol, 1001)
+        assert check_invariants(res) == []
+        mid = [row for row in res.quota_history if 24.0 <= row["time"] < 26.0]
+        assert len({row["cycle_id"] for row in mid}) == 1
+        assert len({row["allowable_budget"] for row in mid}) == 1
+
+
+def test_on_grid_reconnect_does_not_duplicate_quota_history():
+    from src.config_loader import load_scenario
+    from src.invariants import check_invariants
+    from src.sim_engine import run_simulation
+
+    cfg = load_scenario("S1")
+    res = run_simulation(cfg, "proportional", 1001)
+    assert check_invariants(res) == []
+    at_28 = [row for row in res.quota_history if abs(row["time"] - 28.0) < 1e-9]
+    assert len(at_28) == len(cfg.edges)
+    assert all(row["connected"] for row in at_28)
+
+
+def test_simultaneous_mid_cycle_reconnects_deduplicate_quota_history():
+    from dashboard.prepare import apply_overrides
+    from src.invariants import check_invariants
+    from src.sim_engine import run_simulation
+
+    cfg = apply_overrides(
+        "S1",
+        generation_kbps=25,
+        link_kbps=100,
+        central_kbps=150,
+        outage_sec=15,
+        edge_count=4,
+        disconnects=[10.0, 10.0, 10.0, 10.0],
+        reconnects=[25.0, 25.0, 25.0, 25.0],
+    )
+    res = run_simulation(cfg, "proportional", 1001)
+    assert check_invariants(res) == []
+    at_25 = [row for row in res.quota_history if abs(row["time"] - 25.0) < 1e-9]
+    assert len(at_25) == len(cfg.edges)
+    assert all(row["connected"] for row in at_25)

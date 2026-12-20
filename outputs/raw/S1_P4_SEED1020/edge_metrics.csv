@@ -1,5 +1,0 @@
-scenario_id,policy_id,policy_name,seed,server_id,generated_bytes,backlog_generated_bytes,backlog_generated_packets,remaining_backlog_bytes,unprocessed_backlog_bytes,reconnect_at,backlog_clearance_sec,backlog_cleared,link_rate_bytes_per_sec,sent_bytes
-S1,P4,equal,1020,edge-1,1309789,494842,98,220056,220056,28.0,,False,100000.0,1089733
-S1,P4,equal,1020,edge-2,1168553,435379,87,143048,143048,28.0,,False,100000.0,1025505
-S1,P4,equal,1020,edge-3,1214522,479259,95,198928,198928,28.0,,False,100000.0,1015594
-S1,P4,equal,1020,edge-4,1382680,543218,108,267518,267518,28.0,,False,100000.0,1115162

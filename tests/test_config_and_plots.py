@@ -1,16 +1,21 @@
+from pathlib import Path
+
 import pandas as pd
 
-from src.config_loader import available_scenarios, load_scenario
+from src.config_loader import available_scenarios, config_from_dict, load_scenario, load_yaml
+from src.invariants import check_invariants
 from src.models import ConfigError
 from src.plotting import plot_central_queue, plot_latency_boxplot
+from src.sim_engine import run_simulation
+from src.workload import WorkloadGenerator
 
 
 def test_required_scenarios_load():
     names = available_scenarios()
-    assert names == ["smoke", "S1", "S2", "S3"]
+    assert names == ["smoke", "S1", "S2", "S3", "S4", "S5"]
     smoke = load_scenario("smoke")
     assert len(smoke.edges) == 2
-    for scenario in ("S1", "S2", "S3"):
+    for scenario in ("S1", "S2", "S3", "S4", "S5"):
         config = load_scenario(scenario)
         assert len(config.edges) == 4
         assert config.scenario_id == scenario
@@ -18,6 +23,20 @@ def test_required_scenarios_load():
     assert load_scenario("S2").edges[0].outages != load_scenario("S2").edges[3].outages
     rates = [edge.generation_rate_bytes_per_sec for edge in load_scenario("S3").edges]
     assert max(rates) > 4 * min(rates)
+    s4 = load_scenario("S4")
+    assert sum(edge.generation_rate_bytes_per_sec for edge in s4.edges) < s4.central.processing_rate_bytes_per_sec
+    assert s4.edges[3].preset_backlog_bytes > s4.edges[0].preset_backlog_bytes == 0
+    s5 = load_scenario("S5")
+    assert all(len(edge.outages) == 2 for edge in s5.edges)
+
+
+def test_bonus_scenarios_s4_and_s5_satisfy_invariants_across_all_policies():
+    for scenario_name in ("S4", "S5"):
+        config = load_scenario(scenario_name)
+        trace = WorkloadGenerator(config).generate(1001)
+        for policy in ("burst", "fixed-rate", "proportional", "equal", "fresh"):
+            result = run_simulation(config, policy, 1001, trace=trace)
+            assert check_invariants(result) == []
 
 
 def test_unknown_scenario_is_rejected():
@@ -65,6 +84,23 @@ def test_invalid_overlay_still_validates():
         from src.models import CentralConfig
 
         CentralConfig(0, 1, 1, 1)
+
+
+def test_config_from_dict_preserves_preset_backlog_bytes():
+    data = load_yaml(Path(__file__).resolve().parents[1] / "config" / "default.yaml")
+    data["edges"][0]["preset_backlog_bytes"] = 42_000
+    config = config_from_dict(data)
+    assert config.edges[0].preset_backlog_bytes == 42_000
+
+
+def test_config_from_dict_reports_missing_nested_key():
+    data = load_yaml(Path(__file__).resolve().parents[1] / "config" / "default.yaml")
+    del data["central"]["target_queue_bytes"]
+    with pytest_raises() as exc_info:
+        config_from_dict(data)
+    message = str(exc_info.value)
+    assert "central" in message
+    assert "target_queue_bytes" in message
 
 
 def pytest_raises():

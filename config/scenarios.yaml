@@ -1,5 +1,5 @@
 # Scenario overlays. Unlisted fields come from default.yaml.
-# SMOKE is for tests and the CLI check. S1-S3 are the experiment matrix.
+# SMOKE is for tests and the CLI check. S1-S5 are the experiment matrix.
 
 smoke:
   scenario_id: SMOKE
@@ -88,3 +88,63 @@ S3:
       link_rate_bytes_per_sec: 120000
       outages:
         - {disconnect_at: 8, reconnect_at: 30}
+
+S4:
+  scenario_id: S4
+  simulation_duration_sec: 80
+  description: Heavy backlog skew with recoverable steady-state load so quota policies drain actively without locking out.
+  edges:
+    - server_id: edge-1
+      generation_rate_bytes_per_sec: 15000
+      link_rate_bytes_per_sec: 100000
+      preset_backlog_bytes: 0
+      outages:
+        - {disconnect_at: 6, reconnect_at: 22}
+    - server_id: edge-2
+      generation_rate_bytes_per_sec: 15000
+      link_rate_bytes_per_sec: 100000
+      preset_backlog_bytes: 0
+      outages:
+        - {disconnect_at: 6, reconnect_at: 22}
+    - server_id: edge-3
+      generation_rate_bytes_per_sec: 35000
+      link_rate_bytes_per_sec: 100000
+      preset_backlog_bytes: 150000
+      outages:
+        - {disconnect_at: 6, reconnect_at: 22}
+    - server_id: edge-4
+      generation_rate_bytes_per_sec: 45000
+      link_rate_bytes_per_sec: 100000
+      preset_backlog_bytes: 300000
+      outages:
+        - {disconnect_at: 6, reconnect_at: 22}
+
+S5:
+  scenario_id: S5
+  simulation_duration_sec: 75
+  description: Repeated two-wave link flapping where a second outage hits while earlier backlog is still draining.
+  edges:
+    - server_id: edge-1
+      generation_rate_bytes_per_sec: 22000
+      link_rate_bytes_per_sec: 100000
+      outages:
+        - {disconnect_at: 6, reconnect_at: 18}
+        - {disconnect_at: 30, reconnect_at: 42}
+    - server_id: edge-2
+      generation_rate_bytes_per_sec: 22000
+      link_rate_bytes_per_sec: 100000
+      outages:
+        - {disconnect_at: 6, reconnect_at: 18}
+        - {disconnect_at: 30, reconnect_at: 42}
+    - server_id: edge-3
+      generation_rate_bytes_per_sec: 22000
+      link_rate_bytes_per_sec: 100000
+      outages:
+        - {disconnect_at: 6, reconnect_at: 18}
+        - {disconnect_at: 34, reconnect_at: 46}
+    - server_id: edge-4
+      generation_rate_bytes_per_sec: 22000
+      link_rate_bytes_per_sec: 100000
+      outages:
+        - {disconnect_at: 6, reconnect_at: 18}
+        - {disconnect_at: 34, reconnect_at: 46}

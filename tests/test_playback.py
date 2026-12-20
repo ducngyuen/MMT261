@@ -1,7 +1,16 @@
 import pandas as pd
 
 from dashboard.compare import comparison_rows, comparison_table, metric_bar_figure
-from dashboard.playback import make_batches, packets_at, region_totals, timeline_events
+from dashboard.playback import (
+    Batch,
+    PacketView,
+    connection_status_line,
+    make_batches,
+    packets_at,
+    playback_figure,
+    region_totals,
+    timeline_events,
+)
 from dashboard.prepare import apply_overrides
 from src.metrics import packet_metric_rows
 from src.sim_engine import run_simulation
@@ -98,3 +107,81 @@ def test_comparison_table_uses_not_finished_for_missing_values():
     figure = metric_bar_figure(rows, "max_queue_mb", ["burst"])
     assert len(figure.data) == 1
     assert figure.data[0].marker.color == "#d62728"
+
+
+def test_playback_figure_keeps_distinct_y_labels_for_similar_batches():
+    batches = [
+        Batch("edge", "edge-1", True, ("e1-1", "e1-2"), 10_000, 1.01, 1.02),
+        Batch("edge", "edge-1", True, ("e1-3", "e1-4"), 10_000, 1.01, 1.03),
+    ]
+    figure = playback_figure(batches, "P1", "#d62728")
+    y_labels = [trace.y[0] for trace in figure.data]
+    assert len(y_labels) == 2
+    assert len(set(y_labels)) == 2
+
+
+def test_playback_figure_truncates_processed_batches_and_scales_height():
+    batches = [
+        Batch("processed", "edge-1", False, (f"e1-{i}",), 5_000, float(i), float(i))
+        for i in range(1, 21)
+    ]
+    limited = playback_figure(batches, "P1", "#d62728", max_processed_batches=12)
+    full = playback_figure(batches, "P1", "#d62728", max_processed_batches=None)
+    assert len(limited.data) == 12
+    assert len(full.data) == 20
+    assert full.layout.height > limited.layout.height
+
+
+def test_make_batches_orders_chronologically_across_edges():
+    grouped = {
+        "edge": [],
+        "transmitting": [],
+        "central": [],
+        "processing": [],
+        "processed": [
+            PacketView("e1-1", "edge-1", 4000, False, 1.0),
+            PacketView("e2-1", "edge-2", 4000, False, 2.0),
+            PacketView("e1-2", "edge-1", 4000, False, 5.0),
+        ],
+    }
+    batches = make_batches(grouped, max_packets=5, max_bytes=25_000, max_gap_sec=1.0)
+    assert [(batch.server_id, batch.entered_at) for batch in batches] == [
+        ("edge-1", 1.0),
+        ("edge-2", 2.0),
+        ("edge-1", 5.0),
+    ]
+
+
+def test_connection_status_line_shows_outages_and_respects_half_open_window():
+    config = apply_overrides("S2", 20, 80, 60, 2)
+    down_line = connection_status_line(config.edges, 6.0, lang="vi")
+    assert "e1: Mất kết nối [5–7s]" in down_line
+    assert "e2: Đang kết nối" in down_line
+
+    up_at_reconnect = connection_status_line(config.edges, 7.0, servers={"edge-1"}, lang="en")
+    assert up_at_reconnect == "Link status: 🟢 e1: Connected"
+
+
+def test_playback_figure_uses_uniform_yaxis_span_across_columns():
+    batches = [
+        Batch("edge", "edge-1", True, (f"e1-{i}",), 5_000, float(i), float(i))
+        for i in range(1, 13)
+    ] + [
+        Batch("processing", "edge-1", True, ("e1-0",), 5_000, 0.5, 0.5)
+    ]
+    fig = playback_figure(batches, "P1", "#d62728")
+    y1_range = fig.layout.yaxis.range
+    y4_range = fig.layout.yaxis4.range
+    assert (y1_range[1] - y1_range[0]) == 12.0
+    assert (y4_range[1] - y4_range[0]) == 12.0
+
+
+def test_playback_figure_keeps_constant_pixels_per_row_across_time():
+    def _px_per_row(n: int) -> float:
+        batches = [Batch("edge", "edge-1", True, (f"e1-{i}",), 5_000, float(i), float(i)) for i in range(n)]
+        fig = playback_figure(batches, "P1", "#d62728")
+        plot_px = fig.layout.height - fig.layout.margin.t - fig.layout.margin.b
+        span = fig.layout.yaxis.range[1] - fig.layout.yaxis.range[0]
+        return plot_px / span
+
+    assert _px_per_row(5) == _px_per_row(12) == _px_per_row(40) == 18.0

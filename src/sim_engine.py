@@ -64,7 +64,9 @@ def run_simulation(
     assert sample_policy is not None
     if sample_policy.uses_quota:
         mode = "proportional" if sample_policy.policy_id == "P3" else "equal"
-        QuotaController(env, central, edges, config.quota, mode, logger)
+        controller = QuotaController(env, central, edges, config.quota, mode, logger)
+        for edge in edges:
+            edge.on_connectivity_change = controller.reallocate
 
     def _snapshots():
         while True:
@@ -101,22 +103,24 @@ def _record_snapshots(env, central: CentralReceiver, edges: list[EdgeServer], lo
         logger.central_snapshots[-1] = snap
     else:
         logger.central_snapshot(**snap)
+    now = env.now
+    edge_tail: dict[str, dict] = {}
+    if logger.edge_snapshots and logger.edge_snapshots[-1]["time"] == now:
+        for item in logger.edge_snapshots[-len(edges) :]:
+            if item["time"] == now:
+                edge_tail[item["server_id"]] = item
     for edge in edges:
         row = {
-            "time": env.now,
+            "time": now,
             "server_id": edge.server_id,
             "connected": edge.connected,
             "new_bytes": edge.new_bytes,
             "backlog_bytes": edge.backlog_bytes,
             "in_flight_bytes": edge.in_flight_bytes,
         }
-        existing = [
-            item
-            for item in logger.edge_snapshots
-            if item["time"] == env.now and item["server_id"] == edge.server_id
-        ]
-        if existing:
-            existing[0].update(row)
+        existing = edge_tail.get(edge.server_id)
+        if existing is not None:
+            existing.update(row)
         else:
             logger.edge_snapshot(**row)
 

@@ -169,6 +169,10 @@ class SimulationConfig:
         if len(ids) != len(set(ids)):
             raise ConfigError("edge server ids must be unique")
         for edge in self.edges:
+            if 0 < edge.preset_backlog_bytes < self.packet_size.min_bytes:
+                raise ConfigError(
+                    f"preset_backlog_bytes on {edge.server_id} must be 0 or >= min_bytes ({self.packet_size.min_bytes})"
+                )
             for window in edge.outages:
                 if window.disconnect_at >= self.simulation_duration_sec:
                     raise ConfigError("outage starts after the simulation ends")

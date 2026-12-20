@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from collections import deque
+
 import simpy
 
 from src.central_receiver import CentralReceiver
@@ -20,6 +22,7 @@ class EdgeServer:
         policy: Policy,
         logger: SimulationLogger,
         duration: float,
+        on_connectivity_change=None,
     ) -> None:
         self.env = env
         self.config = config
@@ -29,9 +32,12 @@ class EdgeServer:
         self.policy = policy
         self.logger = logger
         self.duration = duration
+        self.on_connectivity_change = on_connectivity_change
         self.link_rate_bytes_per_sec = config.link_rate_bytes_per_sec
-        self.new_queue: list[DataPacket] = []
-        self.backlog_queue: list[DataPacket] = []
+        self.new_queue: deque[DataPacket] = deque()
+        self.backlog_queue: deque[DataPacket] = deque()
+        self._new_bytes = 0
+        self._backlog_bytes = 0
         self.packets: list[DataPacket] = []
         self.in_flight: DataPacket | None = None
         self.connected = not config.disconnected_at(0.0)
@@ -44,11 +50,11 @@ class EdgeServer:
 
     @property
     def new_bytes(self) -> int:
-        return sum(packet.size_bytes for packet in self.new_queue)
+        return self._new_bytes
 
     @property
     def backlog_bytes(self) -> int:
-        return sum(packet.size_bytes for packet in self.backlog_queue)
+        return self._backlog_bytes
 
     @property
     def queued_bytes(self) -> int:
@@ -73,7 +79,7 @@ class EdgeServer:
     def _view(self) -> EdgeView:
         return EdgeView(
             now=self.env.now,
-            connected=self.connected,
+            connected=self._schedule_connected(),
             new_count=len(self.new_queue),
             backlog_count=len(self.backlog_queue),
             new_bytes=self.new_bytes,
@@ -98,8 +104,10 @@ class EdgeServer:
             self.packets.append(packet)
             if is_backlog:
                 self.backlog_queue.append(packet)
+                self._backlog_bytes += packet.size_bytes
             else:
                 self.new_queue.append(packet)
+                self._new_bytes += packet.size_bytes
             self.logger.event(
                 self.env.now,
                 "GENERATED",
@@ -137,6 +145,8 @@ class EdgeServer:
             else:
                 if not self._disconnect_event.triggered:
                     self._disconnect_event.succeed()
+            if self.on_connectivity_change is not None:
+                self.on_connectivity_change()
             self.wake()
 
     def _schedule_connected(self) -> bool:
@@ -147,8 +157,7 @@ class EdgeServer:
     def _sender(self):
         while self.env.now < self.duration - 1e-12:
             self._refresh_events()
-            self.connected = self._schedule_connected()
-            if not self.connected:
+            if not self._schedule_connected():
                 yield self._connected_event
                 continue
             decision, wait = self.policy.choose(self._view())
@@ -162,10 +171,14 @@ class EdgeServer:
                 yield self.env.any_of(events)
                 continue
             queue = self.new_queue if decision == Decision.NEW else self.backlog_queue
-            if not queue or not self.connected:
+            if not queue or not self._schedule_connected():
                 yield self._wake_event
                 continue
-            packet = queue.pop(0)
+            packet = queue.popleft()
+            if decision == Decision.NEW:
+                self._new_bytes -= packet.size_bytes
+            else:
+                self._backlog_bytes -= packet.size_bytes
             self.in_flight = packet
             packet.transmission_started_at = self.env.now
             self.policy.on_transmission_started(decision, packet.size_bytes, self.env.now)

@@ -18,6 +18,8 @@ POLICY_COLORS = {
     "P5": "#9467bd",
 }
 
+EDGE_LINESTYLES = ("-", "--", "-.", ":")
+
 
 def plot_central_queue(snapshots: pd.DataFrame, target_bytes: float, path: Path, title: str) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -66,12 +68,22 @@ def plot_backlog(edge_snapshots: pd.DataFrame, path: Path, title: str) -> None:
     if edge_snapshots.empty:
         ax.set_title(title)
     else:
-        frame = edge_snapshots.copy()
-        frame["series"] = frame["policy_id"].astype(str) + " / " + frame["server_id"].astype(str)
-        for series, group in frame.groupby("series"):
+        servers = sorted(edge_snapshots["server_id"].astype(str).unique())
+        style_for = {
+            server: EDGE_LINESTYLES[index % len(EDGE_LINESTYLES)]
+            for index, server in enumerate(servers)
+        }
+        for (policy, server), group in edge_snapshots.groupby(["policy_id", "server_id"]):
             grouped = group.groupby("time", as_index=False)["backlog_bytes"].mean()
-            policy = str(series).split(" / ", 1)[0]
-            ax.plot(grouped["time"], grouped["backlog_bytes"] / 1_000_000, label=series, color=POLICY_COLORS.get(policy))
+            policy_str = str(policy)
+            server_str = str(server)
+            ax.plot(
+                grouped["time"],
+                grouped["backlog_bytes"] / 1_000_000,
+                label=f"{policy_str} / {server_str}",
+                color=POLICY_COLORS.get(policy_str),
+                linestyle=style_for[server_str],
+            )
         ax.set_xlabel("Simulation time (s)")
         ax.set_ylabel("Edge backlog (MB)")
         ax.set_title(title)
@@ -87,9 +99,22 @@ def plot_quota(quota_history: pd.DataFrame, path: Path, title: str) -> None:
     if quota_history.empty:
         ax.set_title(title + " (no quota grants)")
     else:
+        servers = sorted(quota_history["server_id"].astype(str).unique())
+        style_for = {
+            server: EDGE_LINESTYLES[index % len(EDGE_LINESTYLES)]
+            for index, server in enumerate(servers)
+        }
         for (policy, server), group in quota_history.groupby(["policy_id", "server_id"]):
             grouped = group.groupby("time", as_index=False)["quota_bytes"].mean()
-            ax.plot(grouped["time"], grouped["quota_bytes"] / 1_000_000, label=f"{policy} / {server}")
+            policy_str = str(policy)
+            server_str = str(server)
+            ax.plot(
+                grouped["time"],
+                grouped["quota_bytes"] / 1_000_000,
+                label=f"{policy_str} / {server_str}",
+                color=POLICY_COLORS.get(policy_str),
+                linestyle=style_for[server_str],
+            )
         ax.set_xlabel("Simulation time (s)")
         ax.set_ylabel("Granted backlog quota (MB)")
         ax.set_title(title)
