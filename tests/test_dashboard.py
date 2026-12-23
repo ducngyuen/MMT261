@@ -216,7 +216,7 @@ def test_i18n_completeness_and_vietnamese_figures():
     rows_vi = comparison_rows({"burst": (metrics, None, None, None, None, None, ())}, lang="vi")
     table_vi = comparison_table(rows_vi, lang="vi")
     assert "Chính sách" in table_vi.columns
-    assert table_vi.loc[0, "Thời gian xả (s)"] == "Chưa xong"
+    assert table_vi.loc[0, "Thời gian giải tỏa (s)"] == "Chưa xong"
     assert rows_vi[0]["status"] == "Hợp lệ · chưa xong"
 
     pb_fig = playback_figure(

@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 import argparse
-from concurrent.futures import ProcessPoolExecutor
+from concurrent.futures import ProcessPoolExecutor, as_completed
 import os
 import sys
+import time
 import traceback
 from pathlib import Path
 
@@ -205,6 +206,7 @@ def execute_batch(
     make_plots: bool = True,
     workers: int = 1,
     write_raw: bool = True,
+    verbose: bool = True,
 ) -> dict:
     output_dir.mkdir(parents=True, exist_ok=True)
     raw_dir = output_dir / "raw"
@@ -217,25 +219,57 @@ def execute_batch(
     failures: list[dict] = []
 
     use_pool = workers > 1 and len(seeds) > 1
-    for scenario_name in scenarios:
+    total_runs = len(scenarios) * len(policies) * len(seeds)
+    t_start = time.perf_counter()
+    if verbose:
+        print(
+            f"[batch] Starting {total_runs} runs "
+            f"({len(scenarios)} scenarios x {len(policies)} policies x {len(seeds)} seeds, "
+            f"workers={workers}, plots={make_plots}, raw={write_raw})",
+            flush=True,
+        )
+
+    for idx, scenario_name in enumerate(scenarios, start=1):
+        t_sc = time.perf_counter()
         config = load_scenario(scenario_name)
         scenario_latency_rows: list[dict] = []
         scenario_queue_rows: list[dict] = []
         scenario_backlog_rows: list[dict] = []
         scenario_quota_rows: list[dict] = []
+        if verbose:
+            print(
+                f"[batch] [{idx}/{len(scenarios)}] {scenario_name}: running {len(seeds)} seeds...",
+                flush=True,
+            )
 
         if use_pool:
             with ProcessPoolExecutor(max_workers=min(workers, len(seeds))) as pool:
-                futures = [
-                    pool.submit(_run_scenario_seed, config, seed, policies, raw_dir, make_plots, write_raw)
+                future_map = {
+                    pool.submit(_run_scenario_seed, config, seed, policies, raw_dir, make_plots, write_raw): seed
                     for seed in seeds
-                ]
-                batch_results = [future.result() for future in futures]
+                }
+                batch_results = []
+                done_count = 0
+                for future in as_completed(future_map):
+                    batch_results.append(future.result())
+                    done_count += 1
+                    if verbose:
+                        print(
+                            f"[batch]   {scenario_name}: {done_count}/{len(seeds)} seeds done "
+                            f"(seed {future_map[future]})",
+                            flush=True,
+                        )
         else:
-            batch_results = [
-                _run_scenario_seed(config, seed, policies, raw_dir, make_plots, write_raw)
-                for seed in seeds
-            ]
+            batch_results = []
+            for done_count, seed in enumerate(seeds, start=1):
+                batch_results.append(
+                    _run_scenario_seed(config, seed, policies, raw_dir, make_plots, write_raw)
+                )
+                if verbose:
+                    print(
+                        f"[batch]   {scenario_name}: {done_count}/{len(seeds)} seeds done (seed {seed})",
+                        flush=True,
+                    )
 
         for r_rows, e_rows, f_rows, l_rows, q_rows, b_rows, qt_rows in batch_results:
             run_rows.extend(r_rows)
@@ -248,6 +282,8 @@ def execute_batch(
                 scenario_quota_rows.extend(qt_rows)
 
         if make_plots and scenario_queue_rows:
+            if verbose:
+                print(f"[batch]   {scenario_name}: rendering PNG plots...", flush=True)
             _render_scenario_plots(
                 config,
                 figure_dir,
@@ -257,6 +293,14 @@ def execute_batch(
                 scenario_quota_rows,
             )
 
+        if verbose:
+            print(
+                f"[batch] [{idx}/{len(scenarios)}] {scenario_name} finished in {time.perf_counter() - t_sc:.1f}s",
+                flush=True,
+            )
+
+    if verbose:
+        print(f"[batch] Writing summary CSVs to {metrics_dir}...", flush=True)
     runs = pd.DataFrame(run_rows)
     edges = pd.DataFrame(edge_rows)
     runs.to_csv(metrics_dir / "run_metrics.csv", index=False)
@@ -267,6 +311,8 @@ def execute_batch(
     pd.DataFrame(failures, columns=["experiment_id", "error"]).to_csv(
         metrics_dir / "failures.csv", index=False
     )
+    if verbose:
+        print(f"[batch] Completed in {time.perf_counter() - t_start:.1f}s", flush=True)
 
     ids = [row["experiment_id"] for row in run_rows]
     return {
